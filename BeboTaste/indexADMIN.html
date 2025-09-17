@@ -1,0 +1,231 @@
+
+Zezo
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Food Order - Admin</title>
+  <style>
+    :root{ --accent:#0ea5a4; --muted:#6b7280; --card:#ffffff; }
+    body{margin:0;font-family:Inter,system-ui,Arial;background:#ffffff;color:#111827}
+    .wrap{max-width:1000px;margin:28px auto;padding:20px}
+    h1{margin:0}
+    .small{font-size:0.92rem;color:var(--muted)}
+    .card{background:var(--card);border-radius:10px;padding:14px;border:1px solid rgba(15,23,42,0.04);box-shadow:0 6px 18px rgba(11,15,26,0.02)}
+    .orders-list{display:flex;flex-direction:column;gap:12px;margin-top:12px}
+    .order-card{padding:12px;border-radius:10px;background:#fff;border:1px solid rgba(15,23,42,0.03);display:flex;gap:12px}
+    .left-col{display:flex;flex-direction:column;align-items:center;justify-content:center;width:36px}
+    .checkbox{width:18px;height:18px}
+    .btn{background:linear-gradient(90deg,var(--accent),#7c3aed);border:0;color:white;padding:8px 10px;border-radius:8px;cursor:pointer}
+    select.status{padding:6px;border-radius:6px;border:1px solid rgba(15,23,42,0.06)}
+    .ticket{width:320px;padding:14px;border:2px dashed rgba(15,23,42,0.08);border-radius:10px;background:#fff}
+    .controls{display:flex;gap:8px;align-items:center;margin-top:12px}
+    .muted{color:var(--muted);font-size:0.9rem}
+
+    /* Print layout: up to 4 tickets per A4 page (2x2 grid) */
+    #printArea{display:none}
+    @media print{
+      body *{visibility:hidden}
+      #printArea, #printArea *{visibility:visible}
+      #printArea{position:fixed;left:0;top:0;width:100%;padding:8mm}
+      .print-page{page-break-after:always;width:100%;box-sizing:border-box}
+      .tickets-grid{display:grid;grid-template-columns:1fr 1fr;grid-auto-rows:1fr;gap:12px}
+      .ticket{width:100%;box-sizing:border-box;border:1px solid #111;padding:12px;border-radius:6px}
+      @page{size:A4;margin:8mm}
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="card" style="display:flex;justify-content:space-between;align-items:center;gap:12px">
+      <div>
+        <h1>Admin Panel</h1>
+        <div class="small">Enter admin code to access order management.</div>
+      </div>
+      <div>
+        <button id="btnOpenAdmin" class="btn">Open Admin</button>
+      </div>
+    </div>
+
+    <div id="adminArea"></div>
+    <div id="printArea" style="display:none;padding:18px"></div>
+  </div>
+
+  <!-- Firebase v8 -->
+  <script src="https://www.gstatic.com/firebasejs/8.10.1/firebase-app.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/8.10.1/firebase-database.js"></script>
+
+  <script>
+    // FIREBASE CONFIG (same as user provided)
+    var firebaseConfig = {
+      apiKey: "AIzaSyBClhOYxDhLpQKPwurk1V3vsPXJ1Csew6E",
+      authDomain: "project-add05.firebaseapp.com",
+      databaseURL: "https://project-add05-default-rtdb.firebaseio.com",
+      projectId: "project-add05",
+      storageBucket: "project-add05.firebasestorage.app",
+      messagingSenderId: "321491234235",
+      appId: "1:321491234235:web:1f674625d9f129f2ef689e",
+      measurementId: "G-87M4WVB5Z8"
+    };
+    firebase.initializeApp(firebaseConfig);
+    const db = firebase.database();
+
+    const ADMIN_CODE = '555'; // change if you'd like
+
+    function $(id){ return document.getElementById(id); }
+    function escapeHtml(s){ return (s||'').toString().replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
+    function escapeKey(k){ return (k||'').toString().replace(/[.$#[\]]/g,'_'); }
+    function formatMoney(n){ return Number(n).toFixed(2).replace(/\.00$/,''); }
+
+    document.addEventListener('DOMContentLoaded', ()=>{ $('btnOpenAdmin').onclick = openAdmin; });
+
+    function openAdmin(){
+      const code = prompt('Enter admin code:');
+      if(code !== ADMIN_CODE){ alert('Wrong admin code'); return; }
+      renderAdmin();
+    }
+
+    function renderAdmin(){
+      const area = $('adminArea');
+      area.innerHTML = `
+        <div class="card">
+          <div style="display:flex;justify-content:space-between;align-items:center">
+            <h3>All Orders</h3>
+            <div class="controls">
+              <label class="muted">Select:</label>
+              <button id="btnSelectAll" class="btn">Select All</button>
+              <button id="btnClearAll" class="btn" style="background:linear-gradient(90deg,#9ca3af,#6b7280);">Clear</button>
+              <button id="btnMarkDone" class="btn" style="background:linear-gradient(90deg,#06b6d4,#0ea5a4);">Mark Selected Done</button>
+              <button id="btnPrintSelected" class="btn">Print Selected</button>
+            </div>
+          </div>
+          <div id="ordersList" class="orders-list small">Loading...</div>
+        </div>
+      `;
+
+      const listEl = $('ordersList');
+      const ref = db.ref('orders');
+      ref.on('value', snap=>{
+        const v = snap.val(); listEl.innerHTML = '';
+        if(!v){ listEl.innerHTML = '<div class="small">No orders yet</div>'; return; }
+        const arr = Object.entries(v).sort((a,b)=>(a[1].number||0)-(b[1].number||0));
+
+        arr.forEach(([id, ord])=>{
+          const total = (ord.items||[]).reduce((s,it)=> s + (Number(it.price||0) * (Number(it.qty||1))), 0);
+          const div = document.createElement('div'); div.className = 'order-card';
+          div.innerHTML = `
+            <div class="left-col"><input type="checkbox" class="checkbox" data-id="${id}"></div>
+            <div style="flex:1">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:10px">
+                <div>
+                  <strong>Order #${ord.number}</strong>
+                  <div class="small">By: ${escapeHtml(ord.owner)} — ${escapeHtml(ord.day || '')}</div>
+                  <div class="small">Total: ${formatMoney(total)} SAR</div>
+                </div>
+                <div style="display:flex;gap:8px;align-items:center">
+                  <select data-id="${id}" class="status">
+                    <option value="pending" ${ord.status==='pending'?'selected':''}>pending</option>
+                    <option value="accepted" ${ord.status==='accepted'?'selected':''}>accepted</option>
+                    <option value="declined" ${ord.status==='declined'?'selected':''}>declined</option>
+                    <option value="done" ${ord.status==='done'?'selected':''}>done</option>
+                  </select>
+                  <button class="btn" data-print="${id}">Print</button>
+                </div>
+              </div>
+              <div class="small" style="margin-top:8px">Items:<ul>${(ord.items||[]).map(it=>`<li>${escapeHtml(it.name)} x ${it.qty} — ${it.price} SAR</li>`).join('')}</ul></div>
+            </div>
+          `;
+          listEl.appendChild(div);
+        });
+
+        // wire per-order select/status/print
+        document.querySelectorAll('select[data-id]').forEach(sel=>{
+          sel.onchange = e=>{
+            const id = e.target.getAttribute('data-id');
+            const newStatus = e.target.value;
+            db.ref('orders/' + id + '/status').set(newStatus);
+            db.ref('orders/' + id + '/owner').once('value').then(snap=>{
+              const owner = snap.val();
+              if(owner) db.ref('users/' + escapeKey(owner) + '/orders/' + id + '/status').set(newStatus);
+            });
+          };
+        });
+
+        document.querySelectorAll('button[data-print]').forEach(b=>{
+          b.onclick = e=>{
+            const id = e.target.getAttribute('data-print');
+            printOrders([id]);
+          };
+        });
+
+        // wire selection helpers
+        $('btnSelectAll').onclick = ()=> document.querySelectorAll('.checkbox').forEach(cb=>cb.checked=true);
+        $('btnClearAll').onclick = ()=> document.querySelectorAll('.checkbox').forEach(cb=>cb.checked=false);
+        $('btnMarkDone').onclick = markSelectedDone;
+        $('btnPrintSelected').onclick = ()=>{
+          const ids = Array.from(document.querySelectorAll('.checkbox:checked')).map(cb=>cb.getAttribute('data-id'));
+          if(ids.length===0){ alert('No orders selected'); return; }
+          printOrders(ids);
+        };
+      });
+    }
+
+    function markSelectedDone(){
+      const ids = Array.from(document.querySelectorAll('.checkbox:checked')).map(cb=>cb.getAttribute('data-id'));
+      if(ids.length===0){ alert('No orders selected'); return; }
+      ids.forEach(id=>{
+        db.ref('orders/' + id + '/status').set('done');
+        db.ref('orders/' + id + '/owner').once('value').then(snap=>{
+          const owner = snap.val();
+          if(owner) db.ref('users/' + escapeKey(owner) + '/orders/' + id + '/status').set('done');
+        });
+      });
+      alert('Marked ' + ids.length + ' order(s) as done');
+    }
+
+    function chunkArray(arr, size){
+      const out = []; for(let i=0;i<arr.length;i+=size) out.push(arr.slice(i,i+size)); return out;
+    }
+
+    function printOrders(orderIds){
+      // fetch details for each id and build pages with max 4 tickets per page
+      const promises = orderIds.map(id => db.ref('orders/' + id).once('value').then(s=>({id: id, ord: s.val()})));
+      Promise.all(promises).then(results=>{
+        const valid = results.filter(r=>r.ord);
+        if(valid.length===0){ alert('No valid orders to print'); return; }
+        const groups = chunkArray(valid, 4);
+        const pa = $('printArea');
+        pa.style.display='block'; pa.innerHTML = '';
+        groups.forEach(group=>{
+          const page = document.createElement('div'); page.className='print-page';
+          const grid = document.createElement('div'); grid.className='tickets-grid';
+          group.forEach(({id, ord})=>{
+            const total = (ord.items||[]).reduce((s,it)=> s + (Number(it.price||0) * (Number(it.qty||1))), 0);
+            const itemsHtml = (ord.items||[]).map(it=>`<li>${escapeHtml(it.name)} x ${it.qty} — ${it.price} SAR</li>`).join('');
+            const div = document.createElement('div'); div.className='ticket';
+            div.innerHTML = `
+              <h3>Food Order Ticket</h3>
+              <div style="font-weight:700">Order #: ${ord.number}</div>
+              <div class="small">By: ${escapeHtml(ord.owner)}</div>
+              <div class="small">For: ${escapeHtml(ord.day || '')}</div>
+              <div style="height:8px"></div>
+              <div><strong>Items</strong></div>
+              <ul style="margin:8px 0 0 18px;color:#111">${itemsHtml}</ul>
+              <div style="margin-top:8px"><strong>Total: ${formatMoney(total)} SAR</strong></div>
+            `;
+            grid.appendChild(div);
+          });
+          page.appendChild(grid); pa.appendChild(page);
+        });
+
+        // give browser a moment to render and then print
+        setTimeout(()=>{
+          window.print();
+          setTimeout(()=>{ pa.style.display='none'; pa.innerHTML=''; },500);
+        },300);
+      }).catch(e=>{ alert('Error loading orders: '+e.message); });
+    }
+  </script>
+</body>
+</html>
